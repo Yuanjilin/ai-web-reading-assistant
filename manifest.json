@@ -34,6 +34,10 @@
     "explain-selection": {
       "suggested_key": { "default": "Alt+Shift+E" },
       "description": "用 AI 解释当前选中的文本"
+    },
+    "summarize-page": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "把整个页面总结成 Markdown 笔记"
     }
   },
   "declarative_net_request": {

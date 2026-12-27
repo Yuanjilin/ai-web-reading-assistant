@@ -7,27 +7,39 @@ const MENU_MODES = {
   translate: '翻译「%s」',
   summarize: '总结为笔记',
 };
+const MENU_PAGE = 'ai-page';
 
 chrome.runtime.onInstalled.addListener((details) => {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: MENU_PARENT, title: 'AI 网页阅读助手', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU_PARENT, title: 'AI 网页阅读助手', contexts: ['selection', 'page'] });
     for (const [mode, title] of Object.entries(MENU_MODES)) {
       chrome.contextMenus.create({ id: `ai-${mode}`, parentId: MENU_PARENT, title, contexts: ['selection'] });
     }
+    chrome.contextMenus.create({
+      id: MENU_PAGE,
+      parentId: MENU_PARENT,
+      title: '总结整个页面（Markdown 笔记）',
+      contexts: ['selection', 'page'],
+    });
   });
   if (details.reason === 'install') chrome.runtime.openOptionsPage();
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (!tab?.id) return;
+  if (info.menuItemId === MENU_PAGE) {
+    sendToTab(tab.id, { type: 'summarize-page' });
+    return;
+  }
   const mode = String(info.menuItemId).replace(/^ai-/, '');
-  if (!MENU_MODES[mode] || !tab?.id) return;
+  if (!MENU_MODES[mode]) return;
   sendToTab(tab.id, { type: 'open-explain', mode, text: info.selectionText || '' });
 });
 
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (command === 'explain-selection' && tab?.id) {
-    sendToTab(tab.id, { type: 'open-explain', mode: 'explain', text: '' });
-  }
+  if (!tab?.id) return;
+  if (command === 'explain-selection') sendToTab(tab.id, { type: 'open-explain', mode: 'explain', text: '' });
+  else if (command === 'summarize-page') sendToTab(tab.id, { type: 'summarize-page' });
 });
 
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
@@ -104,6 +116,7 @@ function buildConversation(settings, { task, history = [], purpose }) {
 }
 
 function buildFirstPrompt(task, settings, language) {
+  if (task.mode === 'page') return buildPagePrompt(task, language);
   const parts = [];
   if (task.mode === 'translate') {
     parts.push(`请把下面选中的内容翻译成${language}。译文要准确自然；如果包含专业术语，请在译文后用列表简要解释这些术语。`);
@@ -126,6 +139,26 @@ function buildFirstPrompt(task, settings, language) {
     parts.push(`【来源页面】${task.title || ''}${task.url ? `（${task.url}）` : ''}`);
   }
   return parts.join('\n\n');
+}
+
+function buildPagePrompt(task, language) {
+  return `请阅读下面这个网页的正文，把它整理成一份结构清晰、便于存进笔记软件的 Markdown 笔记，使用${language}。
+要求：
+- 不要输出一级标题（标题、来源和日期会由程序自动添加），直接按下面的结构输出：
+  ## 一句话总结
+  ## 核心要点（3–7 条列表）
+  ## 详细笔记（按原文的章节或逻辑分成若干 ### 小节，保留关键数据、结论、代码或公式）
+  ## 关键术语（每条格式为「**术语**：简短解释」）
+  ## 值得深入的问题（2–4 条）
+- 只依据正文内容，不要编造；忽略导航栏、广告、推荐、评论区等与正文无关的内容。
+- 不要寒暄，不要在开头或结尾添加额外说明。${
+    task.truncated ? '\n- 正文过长已被截断，请在笔记最后用一行斜体注明「原文较长，本笔记基于前半部分内容」。' : ''
+  }
+
+【网页标题】${task.title || '（无标题）'}
+【网址】${task.url || ''}
+【正文】
+${task.selection}`;
 }
 
 function buildDigestPrompt(language) {

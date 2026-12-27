@@ -5,6 +5,7 @@
 
   const md = globalThis.AiExplainMarkdown;
   const MAX_SELECTION = 8000;
+  const MAX_PAGE_CHARS = 40000;
   const CONTEXT_CHARS = 2000;
   const ANCHOR_CONTEXT = 48;
   const HL_NAME = 'ai-explain-note';
@@ -14,6 +15,7 @@
     explain: { title: 'AI 解释', label: '解释', icon: 'sparkles' },
     translate: { title: 'AI 翻译', label: '翻译', icon: 'languages' },
     summarize: { title: 'AI 总结', label: '总结', icon: 'list' },
+    page: { title: '页面笔记', label: '页面笔记', icon: 'note' },
   };
 
   const svg = (body) =>
@@ -315,6 +317,11 @@
   window.addEventListener('resize', hideToolbar);
 
   chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'summarize-page') {
+      hideToolbar();
+      startPageSummary();
+      return;
+    }
     if (msg?.type !== 'open-explain') return;
     let selection = captureSelection();
     if (!selection && msg.text?.trim()) selection = { text: msg.text, rect: null, context: '', range: null };
@@ -366,6 +373,54 @@
     askAssistant();
   }
 
+  function extractPageText() {
+    const candidates = [...document.querySelectorAll('article, main, [role="main"]')]
+      .map((el) => ({ el, len: (el.innerText || '').trim().length }))
+      .filter((c) => c.len > 300)
+      .sort((a, b) => b.len - a.len);
+    const source = candidates[0]?.el || document.body;
+    const text = (source?.innerText || '')
+      .replace(/[ \t\u00a0]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { text: text.slice(0, MAX_PAGE_CHARS), truncated: text.length > MAX_PAGE_CHARS, total: text.length };
+  }
+
+  function startPageSummary() {
+    ensureHost();
+    const page = extractPageText();
+    if (page.text.length < 50) {
+      toast('这个页面没有足够的正文可以总结');
+      return;
+    }
+    const title = document.title.trim() || location.hostname;
+    resetState({
+      task: { mode: 'page', selection: page.text, truncated: page.truncated, title, url: location.href },
+    });
+    openPanel(null);
+    preparePanel();
+    panel.querySelector('.quote-text').textContent =
+      `${title} · 约 ${page.total.toLocaleString()} 字${page.truncated ? `（过长，取前 ${MAX_PAGE_CHARS.toLocaleString()} 字）` : ''}`;
+    askAssistant();
+  }
+
+  function buildPageNote(body) {
+    const { title, url } = state.task;
+    return `# ${title}\n\n> 来源：[${title}](${url})  \n> 整理时间：${formatTime(Date.now())}\n\n${body.trim()}\n`;
+  }
+
+  function downloadMarkdown(content) {
+    const name = `${(state.task?.title || '网页笔记').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 80) || '网页笔记'}.md`;
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    root.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function openConversationFromNote(note) {
     ensureHost();
     resetState({
@@ -406,7 +461,7 @@
     if (!panel) buildPanel();
     panel.style.display = 'flex';
     panel.classList.remove('show');
-    const w = Math.min(480, innerWidth - 16);
+    const w = Math.min(state.task?.mode === 'page' ? 600 : 480, innerWidth - 16);
     const ph = Math.min(600, innerHeight * 0.75);
     panel.style.width = `${w}px`;
     panel.style.maxHeight = `${ph}px`;
@@ -477,6 +532,7 @@
       if (btn.dataset.action === 'copy') copyText(holder?.dataset.raw || '', btn);
       else if (btn.dataset.action === 'retry') regenerate();
       else if (btn.dataset.action === 'mark') markToPage();
+      else if (btn.dataset.action === 'download') downloadMarkdown(holder?.dataset.raw || '');
     });
 
     makeDraggable(panel, panel.querySelector('.header'));
@@ -517,7 +573,7 @@
   function updateActionBar() {
     if (!panel) return;
     const bar = panel.querySelector('.action-bar');
-    bar.classList.toggle('visible', hasAnswer());
+    bar.classList.toggle('visible', hasAnswer() && state.task?.mode !== 'page');
     const digestBtn = bar.querySelector('.digest');
     digestBtn.disabled = state.streaming;
     digestBtn.querySelector('span').textContent = digestFresh() ? '重新总结' : '总结对话';
@@ -719,12 +775,20 @@
   function finalizeAssistant(el, res, record) {
     if (res.status === 'done' && res.text && !record) renderInto(el, res.text, '');
     appendError(el, res);
+    const isPageNote = state.task?.mode === 'page' && !state.turns.some((t) => t.role === 'assistant');
     if (res.text) {
-      el.dataset.raw = res.text;
+      el.dataset.raw = isPageNote ? buildPageNote(res.text) : res.text;
       if (record) state.turns.push({ role: 'assistant', content: res.text });
     }
     const actions = h(`<div class="msg-actions"></div>`);
-    if (res.text) actions.append(h(`<button data-action="copy" title="复制">${ICONS.copy}<span>复制</span></button>`));
+    if (res.text && isPageNote) {
+      actions.append(
+        h(`<button data-action="copy" class="solid" title="复制完整的 Markdown 笔记">${ICONS.copy}<span>复制 Markdown</span></button>`),
+        h(`<button data-action="download" title="下载为 .md 文件">${ICONS.note}<span>下载 .md</span></button>`),
+      );
+    } else if (res.text) {
+      actions.append(h(`<button data-action="copy" title="复制">${ICONS.copy}<span>复制</span></button>`));
+    }
     if (record) actions.append(h(`<button data-action="retry" title="重新生成">${ICONS.refresh}<span>重新生成</span></button>`));
     if (actions.childElementCount) el.appendChild(actions);
   }
@@ -1156,7 +1220,7 @@
     button.icon:hover { background: var(--hover); color: var(--fg); }
 
     .quote {
-      margin: 12px 16px 0; padding: 0 0 0 10px; border-left: 2px solid var(--border);
+      margin: 12px 16px 6px; padding: 0 0 0 10px; border-left: 2px solid var(--border);
       color: var(--muted); font-size: 12.5px; cursor: pointer; flex-shrink: 0;
     }
     .quote:hover { border-left-color: var(--fg2); }
@@ -1222,8 +1286,9 @@
     }
     .msg-actions svg, .digest-actions svg, .note-actions svg { width: 13px; height: 13px; }
     .msg-actions button:hover, .digest-actions button:hover, .note-actions button:hover { background: var(--hover); color: var(--fg); }
-    .digest-actions button.solid, .note-actions button.solid { background: var(--primary); color: var(--primary-fg); padding: 4px 10px; margin-right: 4px; }
-    .digest-actions button.solid:hover, .note-actions button.solid:hover { background: var(--primary); color: var(--primary-fg); opacity: .88; }
+    .digest-actions button.solid, .note-actions button.solid, .msg-actions button.solid { background: var(--primary); color: var(--primary-fg); padding: 4px 10px; margin-right: 4px; }
+    .msg-actions button.solid { margin-left: 7px; }
+    .digest-actions button.solid:hover, .note-actions button.solid:hover, .msg-actions button.solid:hover { background: var(--primary); color: var(--primary-fg); opacity: .88; }
     button.done { color: var(--ok) !important; }
     button.solid.done { background: var(--ok) !important; color: #fff !important; }
     .note-actions button.danger:hover { color: var(--danger); }
