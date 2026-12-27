@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "划词 AI 解释",
+  "name": "AI 网页阅读助手",
   "version": "1.1.0",
   "description": "选中网页文本后一键让 AI 解释、翻译或总结，支持追问、对话总结和网页标记。可配置 OpenAI / Claude / Gemini / DeepSeek / OpenCode Go 等多种接口。",
   "icons": {
@@ -24,7 +24,7 @@
   ],
   "options_page": "options/options.html",
   "action": {
-    "default_title": "划词 AI 解释 - 设置",
+    "default_title": "AI 网页阅读助手 - 设置",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"

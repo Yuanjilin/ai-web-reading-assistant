@@ -10,7 +10,7 @@ const MENU_MODES = {
 
 chrome.runtime.onInstalled.addListener((details) => {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: MENU_PARENT, title: '划词 AI', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU_PARENT, title: 'AI 网页阅读助手', contexts: ['selection'] });
     for (const [mode, title] of Object.entries(MENU_MODES)) {
       chrome.contextMenus.create({ id: `ai-${mode}`, parentId: MENU_PARENT, title, contexts: ['selection'] });
     }

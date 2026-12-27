@@ -1,6 +1,6 @@
 import { PROVIDERS } from './providers.js';
 
-const CLIENT_NAME = 'edge-ai-explain/1.0';
+const CLIENT_NAME = 'ai-web-reading-assistant/1.0';
 
 export function resolveConfig(settings, providerId = settings.activeProvider) {
   const preset = PROVIDERS[providerId] || PROVIDERS.custom;
@@ -63,7 +63,7 @@ async function streamOpenAI(cfg, req, opts, { onDelta, onReasoning, signal }) {
     headers['User-Agent'] = CLIENT_NAME;
     if (req.sessionId) headers['x-opencode-session'] = req.sessionId;
   }
-  if (cfg.id === 'openrouter') headers['X-Title'] = 'Edge AI Explain';
+  if (cfg.id === 'openrouter') headers['X-Title'] = 'AI Web Reading Assistant';
 
   const body = {
     model: cfg.model,

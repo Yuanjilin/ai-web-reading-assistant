@@ -5,7 +5,7 @@
     "action": {
       "type": "modifyHeaders",
       "requestHeaders": [
-        { "header": "User-Agent", "operation": "set", "value": "edge-ai-explain/1.0" }
+        { "header": "User-Agent", "operation": "set", "value": "ai-web-reading-assistant/1.0" }
       ]
     },
     "condition": {
