@@ -94,6 +94,14 @@ export const DEFAULT_SYSTEM_PROMPT = `你是一位耐心、严谨的技术导师
 - 必要时给出简短的类比或例子；不确定的地方要明确说明，不要编造。
 - 使用 Markdown，保持简洁，避免空泛的套话。`;
 
+export const DEFAULT_PAGE_SECTIONS = [
+  { id: 'one-line', title: '一句话总结', desc: '用一句话概括全文的核心观点', enabled: true },
+  { id: 'key-points', title: '核心要点', desc: '3–7 条列表，保留关键数据和结论', enabled: true },
+  { id: 'details', title: '详细笔记', desc: '按原文的章节或逻辑分成若干 ### 小节，保留关键数据、结论、代码或公式', enabled: true },
+  { id: 'terms', title: '关键术语', desc: '每条格式为「**术语**：简短解释」', enabled: true },
+  { id: 'questions', title: '值得深入的问题', desc: '2–4 条', enabled: true },
+];
+
 export const DEFAULT_SETTINGS = {
   activeProvider: 'opencode-go',
   providers: {},
@@ -103,6 +111,9 @@ export const DEFAULT_SETTINGS = {
   showFloatingButton: true,
   includeContext: true,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  pageSections: DEFAULT_PAGE_SECTIONS,
+  pageNoteExtra: '',
+  pageNoteHeader: true,
 };
 
 export async function getSettings() {
@@ -111,6 +122,7 @@ export async function getSettings() {
     ...DEFAULT_SETTINGS,
     ...(settings || {}),
     providers: { ...(settings?.providers || {}) },
+    pageSections: structuredClone(settings?.pageSections || DEFAULT_PAGE_SECTIONS),
   };
 }
 

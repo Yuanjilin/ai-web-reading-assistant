@@ -96,6 +96,24 @@
       </section>
 
       <section class="card">
+        <h2>页面笔记模板</h2>
+        <p class="hint">「总结整个页面」生成的 Markdown 笔记由以下小节组成。勾选要保留的小节，可修改名称和要求、调整顺序，或添加自定义小节；全部取消勾选时由 AI 自行组织结构。</p>
+        <div id="sections" class="sections"></div>
+        <div class="actions">
+          <button type="button" id="add-section" class="ghost">＋ 添加自定义小节</button>
+          <button type="button" id="reset-sections" class="link">恢复默认模板</button>
+        </div>
+        <label class="field">
+          <span>其他要求 <small>（可选，例如「每条要点不超过 30 字」「多用表格对比」）</small></span>
+          <textarea id="pageNoteExtra" rows="2" spellcheck="false"></textarea>
+        </label>
+        <label class="check">
+          <input id="pageNoteHeader" type="checkbox" />
+          在笔记开头自动添加网页标题、来源链接和整理时间
+        </label>
+      </section>
+
+      <section class="card">
         <h2>网页标记</h2>
         <p class="hint" id="notes-summary">正在统计…</p>
         <div class="actions">

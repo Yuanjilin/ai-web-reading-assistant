@@ -116,7 +116,7 @@ function buildConversation(settings, { task, history = [], purpose }) {
 }
 
 function buildFirstPrompt(task, settings, language) {
-  if (task.mode === 'page') return buildPagePrompt(task, language);
+  if (task.mode === 'page') return buildPagePrompt(task, settings, language);
   const parts = [];
   if (task.mode === 'translate') {
     parts.push(`请把下面选中的内容翻译成${language}。译文要准确自然；如果包含专业术语，请在译文后用列表简要解释这些术语。`);
@@ -141,17 +141,20 @@ function buildFirstPrompt(task, settings, language) {
   return parts.join('\n\n');
 }
 
-function buildPagePrompt(task, language) {
+function buildPagePrompt(task, settings, language) {
+  const sections = (settings.pageSections || []).filter((s) => s.enabled && s.title?.trim());
+  const structure = sections.length
+    ? `- 严格按以下小节顺序输出，每个小节使用二级标题（##），不要增加或省略小节：\n${sections
+        .map((s) => `  ## ${s.title.trim()}${s.desc?.trim() ? `（${s.desc.trim()}）` : ''}`)
+        .join('\n')}`
+    : '- 根据正文内容自行组织合适的二级标题（##）结构。';
+  const extra = (settings.pageNoteExtra || '').trim();
   return `请阅读下面这个网页的正文，把它整理成一份结构清晰、便于存进笔记软件的 Markdown 笔记，使用${language}。
 要求：
-- 不要输出一级标题（标题、来源和日期会由程序自动添加），直接按下面的结构输出：
-  ## 一句话总结
-  ## 核心要点（3–7 条列表）
-  ## 详细笔记（按原文的章节或逻辑分成若干 ### 小节，保留关键数据、结论、代码或公式）
-  ## 关键术语（每条格式为「**术语**：简短解释」）
-  ## 值得深入的问题（2–4 条）
+- 不要输出一级标题（标题、来源和日期会由程序自动添加）。
+${structure}
 - 只依据正文内容，不要编造；忽略导航栏、广告、推荐、评论区等与正文无关的内容。
-- 不要寒暄，不要在开头或结尾添加额外说明。${
+- 不要寒暄，不要在开头或结尾添加额外说明。${extra ? `\n- 其他要求：${extra}` : ''}${
     task.truncated ? '\n- 正文过长已被截断，请在笔记最后用一行斜体注明「原文较长，本笔记基于前半部分内容」。' : ''
   }
 

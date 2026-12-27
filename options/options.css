@@ -119,4 +119,22 @@ footer {
   border: 1px solid var(--border);
   box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.15);
 }
+.sections { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.section-row {
+  display: grid;
+  grid-template-columns: 20px minmax(110px, 160px) 1fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.section-row.off input:not([type="checkbox"]) { color: var(--muted); }
+.section-row input:not([type="checkbox"]) { padding: 5px 9px; font-size: 13px; }
+.section-row .title-input { font-weight: 500; }
+.row-tools { display: flex; gap: 2px; }
+.row-tools button { padding: 3px 8px; border-color: transparent; background: none; color: var(--muted); font-size: 12px; }
+.row-tools button:hover { color: var(--fg); background: var(--hover); }
+.row-tools button:disabled { visibility: hidden; }
+@media (max-width: 640px) { .section-row { grid-template-columns: 20px 1fr; } .section-row .desc-input, .row-tools { grid-column: 2; } }
 code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12px; }

@@ -1,4 +1,11 @@
-import { PROVIDERS, API_TYPES, DEFAULT_SYSTEM_PROMPT, getSettings, saveSettings } from '../src/providers.js';
+import {
+  PROVIDERS,
+  API_TYPES,
+  DEFAULT_SYSTEM_PROMPT,
+  DEFAULT_PAGE_SECTIONS,
+  getSettings,
+  saveSettings,
+} from '../src/providers.js';
 import { resolveConfig, listModels, streamChat } from '../src/api.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,6 +28,9 @@ const el = {
   showFloatingButton: $('showFloatingButton'),
   includeContext: $('includeContext'),
   systemPrompt: $('systemPrompt'),
+  sections: $('sections'),
+  pageNoteExtra: $('pageNoteExtra'),
+  pageNoteHeader: $('pageNoteHeader'),
   saveStatus: $('save-status'),
 };
 
@@ -73,8 +83,70 @@ function collect() {
   settings.showFloatingButton = el.showFloatingButton.checked;
   settings.includeContext = el.includeContext.checked;
   settings.systemPrompt = el.systemPrompt.value.trim() || DEFAULT_SYSTEM_PROMPT;
+  for (const s of settings.pageSections) {
+    s.title = (s.title || '').trim();
+    s.desc = (s.desc || '').trim();
+  }
+  settings.pageNoteExtra = el.pageNoteExtra.value.trim();
+  settings.pageNoteHeader = el.pageNoteHeader.checked;
   return settings;
 }
+
+function renderSections() {
+  const list = settings.pageSections;
+  el.sections.textContent = '';
+  list.forEach((section, i) => {
+    const row = document.createElement('div');
+    row.className = `section-row${section.enabled ? '' : ' off'}`;
+    row.innerHTML = `
+      <input type="checkbox" title="是否包含此小节" />
+      <input class="title-input" placeholder="小节名称" />
+      <input class="desc-input" placeholder="对这一节的要求（可选）" />
+      <div class="row-tools">
+        <button type="button" data-act="up" title="上移">↑</button>
+        <button type="button" data-act="down" title="下移">↓</button>
+        <button type="button" data-act="del" title="删除">删除</button>
+      </div>`;
+    const [check, title, desc] = row.querySelectorAll('input');
+    check.checked = section.enabled;
+    title.value = section.title;
+    desc.value = section.desc || '';
+    check.addEventListener('change', () => {
+      section.enabled = check.checked;
+      row.classList.toggle('off', !check.checked);
+    });
+    title.addEventListener('input', () => (section.title = title.value));
+    desc.addEventListener('input', () => (section.desc = desc.value));
+    row.querySelector('[data-act="up"]').disabled = i === 0;
+    row.querySelector('[data-act="down"]').disabled = i === list.length - 1;
+    row.querySelector('.row-tools').addEventListener('click', (e) => {
+      const act = e.target.closest('button')?.dataset.act;
+      if (act === 'up' || act === 'down') {
+        const j = act === 'up' ? i - 1 : i + 1;
+        [list[i], list[j]] = [list[j], list[i]];
+      } else if (act === 'del') {
+        list.splice(i, 1);
+      } else {
+        return;
+      }
+      renderSections();
+    });
+    el.sections.appendChild(row);
+  });
+}
+
+$('add-section').addEventListener('click', () => {
+  settings.pageSections.push({ id: `custom-${Date.now()}`, title: '', desc: '', enabled: true });
+  renderSections();
+  el.sections.lastElementChild.querySelector('.title-input').focus();
+});
+
+$('reset-sections').addEventListener('click', () => {
+  settings.pageSections = structuredClone(DEFAULT_PAGE_SECTIONS);
+  el.pageNoteExtra.value = '';
+  el.pageNoteHeader.checked = true;
+  renderSections();
+});
 
 async function init() {
   settings = await getSettings();
@@ -85,6 +157,9 @@ async function init() {
   el.showFloatingButton.checked = settings.showFloatingButton;
   el.includeContext.checked = settings.includeContext;
   el.systemPrompt.value = settings.systemPrompt;
+  el.pageNoteExtra.value = settings.pageNoteExtra;
+  el.pageNoteHeader.checked = settings.pageNoteHeader !== false;
+  renderSections();
 }
 
 el.provider.addEventListener('change', () => {
@@ -156,7 +231,10 @@ $('test').addEventListener('click', async (e) => {
 });
 
 $('save').addEventListener('click', async () => {
-  await saveSettings(collect());
+  collect();
+  settings.pageSections = settings.pageSections.filter((s) => s.title);
+  renderSections();
+  await saveSettings(settings);
   el.saveStatus.className = 'status ok';
   el.saveStatus.textContent = `✓ 已保存，当前使用：${PROVIDERS[currentProvider].name}`;
   setTimeout(() => (el.saveStatus.textContent = ''), 3000);

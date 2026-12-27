@@ -406,6 +406,7 @@
 
   function buildPageNote(body) {
     const { title, url } = state.task;
+    if (prefs.pageNoteHeader === false) return `${body.trim()}\n`;
     return `# ${title}\n\n> 来源：[${title}](${url})  \n> 整理时间：${formatTime(Date.now())}\n\n${body.trim()}\n`;
   }
 
