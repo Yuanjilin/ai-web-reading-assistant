@@ -126,6 +126,8 @@ function buildFirstPrompt(task, settings, language) {
 2. 然后用 3–6 个要点列出关键信息（保留关键数据、结论和前提条件）；
 3. 如有重要术语，最后用「术语」小节逐条简要解释。
 只依据原文，不要添加原文没有的信息，不要寒暄。`);
+  } else if (task.fromAnswer) {
+    parts.push('请解释我在一段 AI 回答中选中的内容。先说明它的含义，如果提供了回答片段，再结合该片段说明它在这里的作用。');
   } else {
     parts.push('请解释我在网页中选中的这段内容，帮助我理解它。');
   }
@@ -133,7 +135,8 @@ function buildFirstPrompt(task, settings, language) {
 
   const context = (task.context || '').trim();
   if (settings.includeContext && context && context !== task.selection.trim()) {
-    parts.push(`【所在段落 / 上下文（仅供参考）】\n${context}`);
+    const label = task.fromAnswer ? 'AI 回答片段' : '所在段落 / 上下文';
+    parts.push(`【${label}（仅供参考）】\n${context}`);
   }
   if (task.title || task.url) {
     parts.push(`【来源页面】${task.title || ''}${task.url ? `（${task.url}）` : ''}`);

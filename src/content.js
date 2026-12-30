@@ -8,6 +8,7 @@
   const MAX_PAGE_CHARS = 40000;
   const CONTEXT_CHARS = 2000;
   const ANCHOR_CONTEXT = 48;
+  const ANSWER_CONTENT = '.assistant .content, .digest-card .content';
   const HL_NAME = 'ai-explain-note';
   const HL_ACTIVE = 'ai-explain-note-active';
 
@@ -44,10 +45,12 @@
   });
 
   // ---------- shadow root host ----------
-  let host, root, toolbar, panel, card, fab, drawer;
+  let host, root, toolbar, card, fab, drawer;
+  const conversations = [];
 
   function ensureHost() {
     if (host?.isConnected) return;
+    closeAllConversations();
     host = document.createElement('ai-explain-host');
     host.style.cssText =
       'all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 2147483647;';
@@ -58,8 +61,15 @@
     for (const type of ['keydown', 'keyup', 'keypress', 'copy', 'cut', 'paste']) {
       host.addEventListener(type, (e) => e.stopPropagation());
     }
+    root.addEventListener('mousedown', onHostMouseDown);
+    root.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !e.repeat && (conversations.length > 1 || e.target.closest('.panel'))) {
+        e.preventDefault();
+        closeConversation();
+      }
+    });
     document.documentElement.appendChild(host);
-    toolbar = panel = card = fab = drawer = null;
+    toolbar = card = fab = drawer = null;
   }
 
   const isFromUs = (e) => !!host && e.composedPath().includes(host);
@@ -224,10 +234,37 @@
     return { text, rect, context: extractContext(range, text), range: range.cloneRange() };
   }
 
-  function extractContext(range, selected) {
+  function captureAnswerSelection() {
+    const panel = conversations.at(-1)?.panel;
+    if (!panel) return null;
+    const selection = window.getSelection();
+    let range;
+    if (selection?.getComposedRanges) {
+      const [composed] = selection.getComposedRanges({ shadowRoots: [root] });
+      if (!composed || !panel.contains(composed.startContainer) || !panel.contains(composed.endContainer)) return null;
+      range = document.createRange();
+      range.setStart(composed.startContainer, composed.startOffset);
+      range.setEnd(composed.endContainer, composed.endOffset);
+    } else {
+      const local = root.getSelection?.();
+      if (!local?.rangeCount) return null;
+      range = local.getRangeAt(0);
+    }
+    if (range.collapsed || !panel.contains(range.startContainer)) return null;
+    const start = range.startContainer;
+    const content = (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement)?.closest(ANSWER_CONTENT);
+    if (!content?.contains(range.endContainer)) return null;
+    const text = (selection?.toString() || range.toString()).trim();
+    if (!text) return null;
+    const rects = range.getClientRects();
+    const rect = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    return { text, rect, context: extractContext(range, text, content), panel };
+  }
+
+  function extractContext(range, selected, limit = document.body) {
     let el = range.commonAncestorContainer;
     if (el.nodeType !== Node.ELEMENT_NODE) el = el.parentElement;
-    while (el && el.parentElement && el !== document.body && (el.innerText || '').length < 400) {
+    while (el && el.parentElement && el !== limit && (el.innerText || '').length < 400) {
       el = el.parentElement;
     }
     const full = (el?.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
@@ -240,6 +277,14 @@
 
   // ---------- floating toolbar ----------
   let pending = null;
+  let heldAnswer = null;
+
+  function onHostMouseDown(e) {
+    if (e.button !== 0 || e.target.closest('.toolbar')) return;
+    hideToolbar();
+    const content = e.target.closest(ANSWER_CONTENT);
+    if (content) heldAnswer = { content, render: null };
+  }
 
   function showToolbar(x, y, selection) {
     ensureHost();
@@ -255,13 +300,18 @@
       toolbar.addEventListener('mousedown', (e) => e.preventDefault());
       toolbar.addEventListener('click', (e) => {
         const btn = e.target.closest('button');
-        if (!btn || !pending) return;
+        const selection = pending;
+        if (!btn || !selection) return;
         const anchor = toolbar.getBoundingClientRect();
         hideToolbar();
-        startConversation(pending, btn.dataset.mode, { x: anchor.left, y: anchor.bottom, top: pending.rect?.top });
+        startConversation(selection, btn.dataset.mode, { x: anchor.left, y: anchor.bottom, top: selection.rect?.top });
       });
       root.appendChild(toolbar);
     }
+    const explain = toolbar.querySelector('.primary');
+    explain.querySelector('span').textContent = selection.panel ? '在新窗口解释' : '解释';
+    explain.title = selection.panel ? '在新窗口解释选中文字' : '用 AI 解释（Alt+Shift+E）';
+    toolbar.toggleAttribute('data-answer', !!selection.panel);
     toolbar.classList.remove('show');
     toolbar.style.display = 'flex';
     const w = toolbar.offsetWidth || 200;
@@ -274,6 +324,10 @@
   }
 
   function hideToolbar() {
+    pending = null;
+    const render = heldAnswer?.render;
+    heldAnswer = null;
+    if (render) requestAnimationFrame(render);
     if (toolbar) {
       toolbar.style.display = 'none';
       toolbar.classList.remove('show');
@@ -283,9 +337,12 @@
   document.addEventListener(
     'mouseup',
     (e) => {
-      if (e.button !== 0 || isFromUs(e) || !prefs.showFloatingButton) return;
+      if (e.button !== 0) return;
+      const answer = heldAnswer;
+      if (!answer && (isFromUs(e) || !prefs.showFloatingButton)) return;
       setTimeout(() => {
-        const selection = captureSelection();
+        if (answer !== heldAnswer) return;
+        const selection = answer ? captureAnswerSelection() : captureSelection();
         if (selection) showToolbar(e.clientX, Math.max(e.clientY, selection.rect.bottom), selection);
         else hideToolbar();
       }, 10);
@@ -306,7 +363,10 @@
     (e) => {
       if (isFromUs(e)) return;
       hideToolbar();
-      if (e.key === 'Escape') closeCard();
+      if (e.key === 'Escape' && !e.repeat) {
+        if (conversations.length > 1) closeConversation();
+        else closeCard();
+      }
     },
     true,
   );
@@ -323,7 +383,7 @@
       return;
     }
     if (msg?.type !== 'open-explain') return;
-    let selection = captureSelection();
+    let selection = captureAnswerSelection() || captureSelection();
     if (!selection && msg.text?.trim()) selection = { text: msg.text, rect: null, context: '', range: null };
     if (!selection) {
       toast('请先选中一段文本');
@@ -335,42 +395,21 @@
   });
 
   // ---------- conversation panel ----------
-  const state = {
-    task: null,
-    turns: [],
-    sessionId: '',
-    port: null,
-    streaming: false,
-    anchor: null,
-    digest: '',
-    digestTurns: -1,
-    noteId: null,
-  };
-
-  function resetState(patch) {
-    stopStreaming();
-    Object.assign(state, {
-      task: null,
-      turns: [],
-      sessionId: crypto.randomUUID(),
-      anchor: null,
-      digest: '',
-      digestTurns: -1,
-      noteId: null,
-      ...patch,
-    });
-  }
-
   function startConversation(selection, mode, anchor) {
     ensureHost();
-    const text = selection.text.trim().slice(0, MAX_SELECTION);
-    resetState({
-      task: { mode, selection: text, context: selection.context || '', title: document.title, url: location.href },
-      anchor: selection.range ? anchorFromRange(selection.range) : null,
+    if (selection.panel && selection.panel !== conversations.at(-1)?.panel) return;
+    const task = {
+      mode,
+      selection: selection.text.trim().slice(0, MAX_SELECTION),
+      context: selection.context || '',
+      title: document.title,
+      url: location.href,
+    };
+    if (selection.panel) task.fromAnswer = true;
+    openConversation(task, anchor, {
+      nested: !!selection.panel,
+      pageAnchor: selection.range ? anchorFromRange(selection.range) : null,
     });
-    openPanel(anchor);
-    preparePanel();
-    askAssistant();
   }
 
   function extractPageText() {
@@ -394,149 +433,76 @@
       return;
     }
     const title = document.title.trim() || location.hostname;
-    resetState({
-      task: { mode: 'page', selection: page.text, truncated: page.truncated, title, url: location.href },
-    });
-    openPanel(null);
-    preparePanel();
-    panel.querySelector('.quote-text').textContent =
-      `${title} · 约 ${page.total.toLocaleString()} 字${page.truncated ? `（过长，取前 ${MAX_PAGE_CHARS.toLocaleString()} 字）` : ''}`;
-    askAssistant();
-  }
-
-  function buildPageNote(body) {
-    const { title, url } = state.task;
-    if (prefs.pageNoteHeader === false) return `${body.trim()}\n`;
-    return `# ${title}\n\n> 来源：[${title}](${url})  \n> 整理时间：${formatTime(Date.now())}\n\n${body.trim()}\n`;
-  }
-
-  function downloadMarkdown(content) {
-    const name = `${(state.task?.title || '网页笔记').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 80) || '网页笔记'}.md`;
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    root.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    openConversation(
+      { mode: 'page', selection: page.text, truncated: page.truncated, title, url: location.href },
+      null,
+      { quote: `${title} · 约 ${page.total.toLocaleString()} 字${page.truncated ? `（过长，取前 ${MAX_PAGE_CHARS.toLocaleString()} 字）` : ''}` },
+    );
   }
 
   function openConversationFromNote(note) {
     ensureHost();
-    resetState({
-      task: note.task,
-      turns: [...(note.turns || [])],
-      anchor: pickAnchor(note),
-      digest: note.digest,
-      digestTurns: (note.turns || []).length,
-      noteId: note.id,
-    });
     const rect = notes.ranges.get(note.id)?.getBoundingClientRect();
-    openPanel(rect ? { x: rect.left, y: rect.bottom, top: rect.top } : null);
-    preparePanel();
-    panel.querySelector('.model').textContent = `网页标记 · ${formatTime(note.updatedAt || note.createdAt)}`;
-    for (const turn of state.turns) {
-      if (turn.role === 'user') appendUserMessage(turn.content);
-      else finalizeAssistant(createAssistantEl(), { status: 'done', text: turn.content }, false);
+    openConversation(note.task, rect ? { x: rect.left, y: rect.bottom, top: rect.top } : null, {
+      note,
+      pageAnchor: pickAnchor(note),
+    });
+  }
+
+  function openConversation(task, anchor, { nested = false, pageAnchor = null, note = null, quote = task.selection }) {
+    if (!nested) closeAllConversations();
+    const previous = conversations.at(-1)?.panel;
+    const conversation = createConversation(task, pageAnchor, note, quote);
+    const { panel } = conversation;
+    conversations.push(conversation);
+    positionPanel(panel, task.mode, anchor, previous);
+    if (previous) {
+      previous.inert = true;
+      panel.focus({ preventScroll: true });
     }
-    const dc = createDigestCard();
-    renderInto(dc, note.digest, '');
-    finalizeDigest(dc, { status: 'done', text: note.digest });
-    updateActionBar();
-    scrollToBottom(true);
+    if (note) conversation.restoreNote();
+    else conversation.askAssistant();
   }
 
-  function preparePanel() {
-    const mode = MODES[state.task.mode] || MODES.explain;
-    panel.dataset.mode = state.task.mode;
-    panel.querySelector('.badge').innerHTML = ICONS[mode.icon];
-    panel.querySelector('.title').textContent = mode.title;
-    panel.querySelector('.quote-text').textContent = state.task.selection;
-    panel.querySelector('.quote').classList.remove('expanded');
-    panel.querySelector('.messages').textContent = '';
-    updateActionBar();
+  function closeConversation() {
+    hideToolbar();
+    conversations.pop()?.dispose();
+    const previous = conversations.at(-1)?.panel;
+    if (previous) {
+      previous.inert = false;
+      previous.focus({ preventScroll: true });
+    }
   }
 
-  function openPanel(anchor) {
-    if (!panel) buildPanel();
-    panel.style.display = 'flex';
-    panel.classList.remove('show');
-    const w = Math.min(state.task?.mode === 'page' ? 600 : 480, innerWidth - 16);
+  function closeAllConversations() {
+    hideToolbar();
+    for (const conversation of conversations) conversation.dispose();
+    conversations.length = 0;
+  }
+
+  function positionPanel(panel, mode, anchor, previous) {
+    const w = Math.min(previous ? 400 : mode === 'page' ? 600 : 480, innerWidth - 16);
     const ph = Math.min(600, innerHeight * 0.75);
+    const maxTop = Math.max(8, innerHeight - ph - 8);
     panel.style.width = `${w}px`;
     panel.style.maxHeight = `${ph}px`;
     let left = anchor ? anchor.x : (innerWidth - w) / 2;
     let top = anchor ? anchor.y + 8 : innerHeight * 0.12;
-    if (anchor && top + ph > innerHeight - 8) {
+    if (previous) {
+      const rect = previous.getBoundingClientRect();
+      const right = rect.right + 12;
+      const leftSide = rect.left - w - 12;
+      if (right + w <= innerWidth - 8) left = right;
+      else if (leftSide >= 8) left = leftSide;
+      else left = rect.left + 24;
+      top = rect.top + 24 <= maxTop ? rect.top + 24 : rect.top - 24;
+    } else if (anchor && top + ph > innerHeight - 8) {
       const above = (anchor.top ?? anchor.y) - ph - 12;
-      top = above >= 8 ? above : innerHeight - ph - 8;
+      top = above >= 8 ? above : maxTop;
     }
     panel.style.left = `${clamp(left, 8, innerWidth - w - 8)}px`;
-    panel.style.top = `${clamp(top, 8, Math.max(8, innerHeight - ph - 8))}px`;
+    panel.style.top = `${clamp(top, 8, maxTop)}px`;
     requestAnimationFrame(() => panel.classList.add('show'));
-  }
-
-  function closePanel() {
-    stopStreaming();
-    if (panel) panel.style.display = 'none';
-  }
-
-  function buildPanel() {
-    panel = h(`
-      <div class="panel">
-        <div class="header">
-          <div class="badge"></div>
-          <div class="heading">
-            <div class="title">AI 解释</div>
-            <div class="model">准备中…</div>
-          </div>
-          <button class="icon settings" title="设置">${ICONS.settings}</button>
-          <button class="icon close" title="关闭（Esc）">${ICONS.close}</button>
-        </div>
-        <div class="quote" title="点击展开 / 收起"><span class="quote-text"></span></div>
-        <div class="messages"></div>
-        <div class="action-bar">
-          <button class="chip digest" title="让 AI 把整段对话浓缩成对选中内容的精简解释">${ICONS.sparkles}<span>总结对话</span></button>
-          <button class="chip mark" title="把精简解释作为标记保存在网页上">${ICONS.pin}<span>标记到网页</span></button>
-        </div>
-        <div class="composer">
-          <textarea rows="1" placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"></textarea>
-          <button class="send" title="发送">${ICONS.send}</button>
-        </div>
-      </div>`);
-    root.appendChild(panel);
-
-    const input = panel.querySelector('textarea');
-    panel.querySelector('.close').addEventListener('click', closePanel);
-    panel.querySelector('.settings').addEventListener('click', () => {
-      chrome.runtime.sendMessage({ type: 'open-options' }).catch(() => {});
-    });
-    panel.querySelector('.quote').addEventListener('click', (e) => e.currentTarget.classList.toggle('expanded'));
-    panel.addEventListener('keydown', (e) => e.key === 'Escape' && closePanel());
-    panel.querySelector('.digest').addEventListener('click', () => makeDigest());
-    panel.querySelector('.action-bar .mark').addEventListener('click', () => markToPage());
-
-    input.addEventListener('input', () => autoGrow(input));
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        sendFollowUp();
-      }
-    });
-    panel.querySelector('.send').addEventListener('click', () => (state.streaming ? stopStreaming() : sendFollowUp()));
-
-    panel.querySelector('.messages').addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-action]');
-      if (!btn) return;
-      const holder = btn.closest('[data-raw]');
-      if (btn.dataset.action === 'copy') copyText(holder?.dataset.raw || '', btn);
-      else if (btn.dataset.action === 'retry') regenerate();
-      else if (btn.dataset.action === 'mark') markToPage();
-      else if (btn.dataset.action === 'download') downloadMarkdown(holder?.dataset.raw || '');
-    });
-
-    makeDraggable(panel, panel.querySelector('.header'));
   }
 
   function autoGrow(el) {
@@ -568,281 +534,418 @@
     });
   }
 
-  const hasAnswer = () => state.turns.some((t) => t.role === 'assistant');
-  const digestFresh = () => !!state.digest && state.digestTurns === state.turns.length;
-
-  function updateActionBar() {
-    if (!panel) return;
-    const bar = panel.querySelector('.action-bar');
-    bar.classList.toggle('visible', hasAnswer() && state.task?.mode !== 'page');
-    const digestBtn = bar.querySelector('.digest');
-    digestBtn.disabled = state.streaming;
-    digestBtn.querySelector('span').textContent = digestFresh() ? '重新总结' : '总结对话';
-    const markBtn = bar.querySelector('.mark');
-    markBtn.disabled = state.streaming || !state.anchor;
-    markBtn.title = state.anchor
-      ? '把精简解释作为标记保存在网页上，下次打开此页可直接查看'
-      : '这段文本来自输入框或无法在页面中定位，暂不支持标记';
-    const marked = state.noteId && digestFresh();
-    markBtn.classList.toggle('done', !!marked);
-    markBtn.querySelector('span').textContent = marked ? '已标记' : state.noteId ? '更新标记' : '标记到网页';
-    for (const b of panel.querySelectorAll('.messages button[data-action="mark"]')) {
-      b.disabled = markBtn.disabled;
-      b.hidden = !!marked;
-    }
-  }
-
-  function sendFollowUp() {
-    const input = panel.querySelector('textarea');
-    const text = input.value.trim();
-    if (!text || state.streaming || !state.task) return;
-    input.value = '';
-    autoGrow(input);
-    state.turns.push({ role: 'user', content: text });
-    appendUserMessage(text);
-    askAssistant();
-  }
-
-  function regenerate() {
-    if (state.streaming) return;
-    const last = [...panel.querySelectorAll('.messages .msg')].at(-1);
-    if (last?.classList.contains('assistant')) {
-      last.remove();
-      if (state.turns.at(-1)?.role === 'assistant') state.turns.pop();
-    }
-    state.digestTurns = -1;
-    askAssistant();
-  }
-
-  function appendUserMessage(text) {
-    const el = h(`<div class="msg user"><div class="bubble"></div></div>`);
-    el.firstElementChild.textContent = text;
-    panel.querySelector('.messages').appendChild(el);
-    scrollToBottom(true);
-  }
-
-  function scrollToBottom(force) {
-    const box = panel.querySelector('.messages');
-    if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 80) box.scrollTop = box.scrollHeight;
-  }
-
-  function setStreaming(on) {
-    state.streaming = on;
-    const btn = panel.querySelector('.send');
-    btn.innerHTML = on ? ICONS.stop : ICONS.send;
-    btn.title = on ? '停止' : '发送';
-    btn.classList.toggle('stop', on);
-    panel.classList.toggle('busy', on);
+  function createConversation(task, pageAnchor, note, quote) {
+    const state = {
+      task,
+      turns: [...(note?.turns || [])],
+      sessionId: crypto.randomUUID(),
+      port: null,
+      streaming: false,
+      anchor: pageAnchor,
+      digest: '',
+      digestTurns: -1,
+      noteId: note?.id ?? null,
+    };
+    const hasAnswer = () => state.turns.some((t) => t.role === 'assistant');
+    const digestFresh = () => !!state.digest && state.digestTurns === state.turns.length;
+    const TYPING = '<span class="typing"><i></i><i></i><i></i></span>';
+    const panel = buildPanel();
+    const mode = MODES[task.mode] || MODES.explain;
+    const title = task.fromAnswer && task.mode === 'explain' ? '选词解释' : mode.title;
+    panel.dataset.mode = task.mode;
+    panel.setAttribute('aria-label', title);
+    panel.querySelector('.badge').innerHTML = ICONS[mode.icon];
+    panel.querySelector('.title').textContent = title;
+    panel.querySelector('.quote-text').textContent = quote;
+    panel.style.display = 'flex';
     updateActionBar();
-  }
 
-  function stopStreaming() {
-    if (!state.port) return;
-    const port = state.port;
-    state.port = null;
-    port.__finish?.('stopped');
-    try {
-      port.disconnect();
-    } catch {
-      // already closed
-    }
-  }
+    return {
+      panel,
+      askAssistant,
+      restoreNote,
+      get streaming() { return state.streaming; },
+      forgetNote(id) {
+        if (state.noteId !== id) return;
+        state.noteId = null;
+        updateActionBar();
+      },
+      dispose() {
+        panel.remove();
+        stopStreaming();
+      },
+    };
 
-  const TYPING = '<span class="typing"><i></i><i></i><i></i></span>';
-
-  function createAssistantEl() {
-    const el = h(`
-      <div class="msg assistant">
-        <details class="reasoning" hidden><summary>思考过程</summary><div class="reasoning-body"></div></details>
-        <div class="content">${TYPING}</div>
-      </div>`);
-    panel.querySelector('.messages').appendChild(el);
-    return el;
-  }
-
-  function createDigestCard() {
-    panel.querySelector('.messages .digest-card')?.remove();
-    const el = h(`
-      <div class="digest-card">
-        <div class="digest-head">${ICONS.sparkles}<span>精简解释</span></div>
-        <details class="reasoning" hidden><summary>思考过程</summary><div class="reasoning-body"></div></details>
-        <div class="content">${TYPING}</div>
-      </div>`);
-    panel.querySelector('.messages').appendChild(el);
-    scrollToBottom(true);
-    return el;
-  }
-
-  function renderInto(el, text, reasoning) {
-    const reasoningEl = el.querySelector('.reasoning');
-    if (reasoning && reasoningEl) {
-      reasoningEl.hidden = false;
-      reasoningEl.querySelector('.reasoning-body').textContent = reasoning;
-      if (!text && !reasoningEl.dataset.touched) reasoningEl.open = true;
-    }
-    if (text) {
-      if (reasoningEl?.open && !reasoningEl.dataset.touched) reasoningEl.open = false;
-      el.querySelector('.content').innerHTML = md.render(text);
-    }
-  }
-
-  function streamRequest(purpose, el) {
-    return new Promise((resolve) => {
-      let text = '';
-      let reasoning = '';
-      let rafPending = false;
-      let finished = false;
-      let port;
-
-      el.querySelector('.reasoning summary')?.addEventListener('click', (e) => {
-        e.currentTarget.parentElement.dataset.touched = '1';
-      });
-      const render = () => {
-        rafPending = false;
-        renderInto(el, text, reasoning);
-        scrollToBottom(false);
-      };
-      const schedule = () => {
-        if (!rafPending) {
-          rafPending = true;
-          requestAnimationFrame(render);
-        }
-      };
-      const finish = (status, error) => {
-        if (finished) return;
-        finished = true;
-        if (state.port === port) state.port = null;
-        render();
-        setStreaming(false);
-        resolve({ status, text, error });
-      };
-
-      try {
-        port = chrome.runtime.connect({ name: 'ai-chat' });
-      } catch {
-        finish('error', '扩展已更新或重新加载，请刷新当前页面后再试。');
-        return;
+    function restoreNote() {
+      panel.querySelector('.model').textContent = `网页标记 · ${formatTime(note.updatedAt || note.createdAt)}`;
+      for (const turn of state.turns) {
+        if (turn.role === 'user') appendUserMessage(turn.content);
+        else finalizeAssistant(createAssistantEl(), { status: 'done', text: turn.content }, false);
       }
-      port.__finish = finish;
-      state.port = port;
-      setStreaming(true);
+      const card = createDigestCard();
+      renderInto(card, note.digest, '');
+      finalizeDigest(card, { status: 'done', text: note.digest });
+      scrollToBottom(true);
+    }
 
-      port.onMessage.addListener((m) => {
-        if (m.type === 'meta') {
-          panel.querySelector('.model').textContent = m.label;
-        } else if (m.type === 'delta') {
-          text += m.text;
-          schedule();
-        } else if (m.type === 'reasoning') {
-          reasoning += m.text;
-          schedule();
-        } else if (m.type === 'done' || m.type === 'error') {
-          finish(m.type, m.message);
+    function buildPageNote(body) {
+      const { title, url } = state.task;
+      if (prefs.pageNoteHeader === false) return `${body.trim()}\n`;
+      return `# ${title}\n\n> 来源：[${title}](${url})  \n> 整理时间：${formatTime(Date.now())}\n\n${body.trim()}\n`;
+    }
+
+    function downloadMarkdown(content) {
+      const name = `${(state.task?.title || '网页笔记').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 80) || '网页笔记'}.md`;
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      root.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function buildPanel() {
+      const panel = h(`
+        <div class="panel" tabindex="-1" role="group">
+          <div class="header">
+            <div class="badge"></div>
+            <div class="heading">
+              <div class="title">AI 解释</div>
+              <div class="model">准备中…</div>
+            </div>
+            <button class="icon settings" title="设置">${ICONS.settings}</button>
+            <button class="icon close" title="关闭（Esc）">${ICONS.close}</button>
+          </div>
+          <div class="quote" title="点击展开 / 收起"><span class="quote-text"></span></div>
+          <div class="messages"></div>
+          <div class="action-bar">
+            <button class="chip digest" title="让 AI 把整段对话浓缩成对选中内容的精简解释">${ICONS.sparkles}<span>总结对话</span></button>
+            <button class="chip mark" title="把精简解释作为标记保存在网页上">${ICONS.pin}<span>标记到网页</span></button>
+          </div>
+          <div class="composer">
+            <textarea rows="1" placeholder="继续追问…（Enter 发送，Shift+Enter 换行）"></textarea>
+            <button class="send" title="发送">${ICONS.send}</button>
+          </div>
+        </div>`);
+      root.appendChild(panel);
+
+      const input = panel.querySelector('textarea');
+      panel.querySelector('.close').addEventListener('click', closeConversation);
+      panel.querySelector('.settings').addEventListener('click', () => {
+        chrome.runtime.sendMessage({ type: 'open-options' }).catch(() => {});
+      });
+      panel.querySelector('.quote').addEventListener('click', (e) => e.currentTarget.classList.toggle('expanded'));
+      panel.querySelector('.digest').addEventListener('click', () => makeDigest());
+      panel.querySelector('.action-bar .mark').addEventListener('click', () => markToPage());
+
+      input.addEventListener('input', () => autoGrow(input));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          sendFollowUp();
+        }
+      });
+      panel.querySelector('.send').addEventListener('click', () => (state.streaming ? stopStreaming() : sendFollowUp()));
+
+      panel.querySelector('.messages').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const holder = btn.closest('[data-raw]');
+        if (btn.dataset.action === 'copy') copyText(holder?.dataset.raw || '', btn);
+        else if (btn.dataset.action === 'retry') regenerate();
+        else if (btn.dataset.action === 'mark') markToPage();
+        else if (btn.dataset.action === 'download') downloadMarkdown(holder?.dataset.raw || '');
+      });
+
+      makeDraggable(panel, panel.querySelector('.header'));
+      return panel;
+    }
+
+    function updateActionBar() {
+      const bar = panel.querySelector('.action-bar');
+      bar.classList.toggle('visible', hasAnswer() && state.task?.mode !== 'page');
+      const digestBtn = bar.querySelector('.digest');
+      digestBtn.disabled = state.streaming;
+      digestBtn.querySelector('span').textContent = digestFresh() ? '重新总结' : '总结对话';
+      const markBtn = bar.querySelector('.mark');
+      markBtn.hidden = !!state.task.fromAnswer;
+      markBtn.disabled = state.streaming || !state.anchor;
+      markBtn.title = state.anchor
+        ? '把精简解释作为标记保存在网页上，下次打开此页可直接查看'
+        : '这段文本来自输入框或无法在页面中定位，暂不支持标记';
+      const marked = state.noteId && digestFresh();
+      markBtn.classList.toggle('done', !!marked);
+      markBtn.querySelector('span').textContent = marked ? '已标记' : state.noteId ? '更新标记' : '标记到网页';
+      for (const b of panel.querySelectorAll('.messages button[data-action="mark"]')) {
+        b.disabled = markBtn.disabled;
+        b.hidden = !!marked || markBtn.hidden;
+      }
+    }
+
+    function sendFollowUp() {
+      const input = panel.querySelector('textarea');
+      const text = input.value.trim();
+      if (!text || state.streaming || !state.task) return;
+      input.value = '';
+      autoGrow(input);
+      state.turns.push({ role: 'user', content: text });
+      appendUserMessage(text);
+      askAssistant();
+    }
+
+    function regenerate() {
+      if (state.streaming) return;
+      const last = [...panel.querySelectorAll('.messages .msg')].at(-1);
+      if (last?.classList.contains('assistant')) {
+        last.remove();
+        if (state.turns.at(-1)?.role === 'assistant') state.turns.pop();
+      }
+      state.digestTurns = -1;
+      askAssistant();
+    }
+
+    function appendUserMessage(text) {
+      const el = h(`<div class="msg user"><div class="bubble"></div></div>`);
+      el.firstElementChild.textContent = text;
+      panel.querySelector('.messages').appendChild(el);
+      scrollToBottom(true);
+    }
+
+    function scrollToBottom(force) {
+      const box = panel.querySelector('.messages');
+      if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 80) box.scrollTop = box.scrollHeight;
+    }
+
+    function setStreaming(on) {
+      state.streaming = on;
+      const btn = panel.querySelector('.send');
+      btn.innerHTML = on ? ICONS.stop : ICONS.send;
+      btn.title = on ? '停止' : '发送';
+      btn.classList.toggle('stop', on);
+      panel.classList.toggle('busy', on);
+      updateActionBar();
+    }
+
+    function stopStreaming() {
+      if (!state.port) return;
+      const port = state.port;
+      state.port = null;
+      port.__finish?.('stopped');
+      try {
+        port.disconnect();
+      } catch {
+        // already closed
+      }
+    }
+
+    function createAssistantEl() {
+      const el = h(`
+        <div class="msg assistant">
+          <details class="reasoning" hidden><summary>思考过程</summary><div class="reasoning-body"></div></details>
+          <div class="content">${TYPING}</div>
+        </div>`);
+      panel.querySelector('.messages').appendChild(el);
+      return el;
+    }
+
+    function createDigestCard() {
+      panel.querySelector('.messages .digest-card')?.remove();
+      const el = h(`
+        <div class="digest-card">
+          <div class="digest-head">${ICONS.sparkles}<span>精简解释</span></div>
+          <details class="reasoning" hidden><summary>思考过程</summary><div class="reasoning-body"></div></details>
+          <div class="content">${TYPING}</div>
+        </div>`);
+      panel.querySelector('.messages').appendChild(el);
+      scrollToBottom(true);
+      return el;
+    }
+
+    function renderInto(el, text, reasoning) {
+      const reasoningEl = el.querySelector('.reasoning');
+      if (reasoning && reasoningEl) {
+        reasoningEl.hidden = false;
+        reasoningEl.querySelector('.reasoning-body').textContent = reasoning;
+        if (!text && !reasoningEl.dataset.touched) reasoningEl.open = true;
+      }
+      if (text) {
+        if (reasoningEl?.open && !reasoningEl.dataset.touched) reasoningEl.open = false;
+        el.querySelector('.content').innerHTML = md.render(text);
+      }
+    }
+
+    function streamRequest(purpose, el) {
+      return new Promise((resolve) => {
+        let text = '';
+        let reasoning = '';
+        let frame = 0;
+        let finished = false;
+        let port;
+
+        el.querySelector('.reasoning summary')?.addEventListener('click', (e) => {
+          e.currentTarget.parentElement.dataset.touched = '1';
+        });
+        const content = el.querySelector('.content');
+        const render = () => {
+          frame = 0;
+          if (!panel.isConnected) return;
+          // The request keeps receiving chunks while the selected DOM stays in place.
+          if (heldAnswer?.content === content) {
+            heldAnswer.render = render;
+            return;
+          }
+          renderInto(el, text, reasoning);
+          scrollToBottom(false);
+        };
+        const schedule = () => {
+          if (!frame) frame = requestAnimationFrame(render);
+        };
+        const finish = (status, error) => {
+          if (finished) return;
+          finished = true;
+          if (state.port === port) state.port = null;
+          cancelAnimationFrame(frame);
+          render();
+          setStreaming(false);
+          resolve({ status, text, error });
+        };
+
+        try {
+          port = chrome.runtime.connect({ name: 'ai-chat' });
+        } catch {
+          finish('error', '扩展已更新或重新加载，请刷新当前页面后再试。');
+          return;
+        }
+        port.__finish = finish;
+        state.port = port;
+        setStreaming(true);
+
+        port.onMessage.addListener((m) => {
+          if (m.type === 'meta') {
+            panel.querySelector('.model').textContent = m.label;
+          } else if (m.type === 'delta') {
+            text += m.text;
+            schedule();
+          } else if (m.type === 'reasoning') {
+            reasoning += m.text;
+            schedule();
+          } else if (m.type === 'done' || m.type === 'error') {
+            finish(m.type, m.message);
+            port.disconnect();
+          }
+        });
+        port.onDisconnect.addListener(() => finish('error', '与扩展后台的连接中断，请重试。'));
+        try {
+          port.postMessage({
+            type: 'chat',
+            purpose,
+            task: state.task,
+            history: state.turns,
+            sessionId: state.sessionId,
+          });
+        } catch {
+          finish('error', '与扩展后台的连接中断，请重试。');
           port.disconnect();
         }
       });
-      port.onDisconnect.addListener(() => finish('error', '与扩展后台的连接中断，请重试。'));
-      port.postMessage({
-        type: 'chat',
-        purpose,
-        task: state.task,
-        history: state.turns,
-        sessionId: state.sessionId,
-      });
-    });
-  }
-
-  function appendError(el, res) {
-    if (res.status === 'error') {
-      if (!res.text) el.querySelector('.content').textContent = '';
-      const err = h(`<div class="error"></div>`);
-      err.textContent = res.error;
-      el.appendChild(err);
-    } else if (!res.text) {
-      el.querySelector('.content').innerHTML =
-        `<span class="muted">${res.status === 'stopped' ? '已停止' : '（模型没有返回内容）'}</span>`;
     }
-  }
 
-  async function askAssistant() {
-    for (const b of panel.querySelectorAll('.messages button[data-action="retry"]')) b.remove();
-    const el = createAssistantEl();
-    scrollToBottom(true);
-    const res = await streamRequest('chat', el);
-    finalizeAssistant(el, res, true);
-    updateActionBar();
-  }
-
-  function finalizeAssistant(el, res, record) {
-    if (res.status === 'done' && res.text && !record) renderInto(el, res.text, '');
-    appendError(el, res);
-    const isPageNote = state.task?.mode === 'page' && !state.turns.some((t) => t.role === 'assistant');
-    if (res.text) {
-      el.dataset.raw = isPageNote ? buildPageNote(res.text) : res.text;
-      if (record) state.turns.push({ role: 'assistant', content: res.text });
+    function appendError(el, res) {
+      if (res.status === 'error') {
+        if (!res.text) el.querySelector('.content').textContent = '';
+        const err = h(`<div class="error"></div>`);
+        err.textContent = res.error;
+        el.appendChild(err);
+      } else if (!res.text) {
+        el.querySelector('.content').innerHTML =
+          `<span class="muted">${res.status === 'stopped' ? '已停止' : '（模型没有返回内容）'}</span>`;
+      }
     }
-    const actions = h(`<div class="msg-actions"></div>`);
-    if (res.text && isPageNote) {
-      actions.append(
-        h(`<button data-action="copy" class="solid" title="复制完整的 Markdown 笔记">${ICONS.copy}<span>复制 Markdown</span></button>`),
-        h(`<button data-action="download" title="下载为 .md 文件">${ICONS.note}<span>下载 .md</span></button>`),
-      );
-    } else if (res.text) {
-      actions.append(h(`<button data-action="copy" title="复制">${ICONS.copy}<span>复制</span></button>`));
-    }
-    if (record) actions.append(h(`<button data-action="retry" title="重新生成">${ICONS.refresh}<span>重新生成</span></button>`));
-    if (actions.childElementCount) el.appendChild(actions);
-  }
 
-  async function makeDigest() {
-    if (state.streaming || !hasAnswer()) return '';
-    const el = createDigestCard();
-    const res = await streamRequest('digest', el);
-    return finalizeDigest(el, res);
-  }
-
-  function finalizeDigest(el, res) {
-    appendError(el, res);
-    if (res.status !== 'done' || !res.text) {
+    async function askAssistant() {
+      for (const b of panel.querySelectorAll('.messages button[data-action="retry"]')) b.remove();
+      const el = createAssistantEl();
+      scrollToBottom(true);
+      const res = await streamRequest('chat', el);
+      if (!panel.isConnected) return;
+      finalizeAssistant(el, res, true);
       updateActionBar();
-      return '';
     }
-    state.digest = res.text.trim();
-    state.digestTurns = state.turns.length;
-    el.dataset.raw = state.digest;
-    el.appendChild(
-      h(`<div class="digest-actions">
-          <button data-action="copy" class="solid">${ICONS.copy}<span>复制精简解释</span></button>
-          <button data-action="mark">${ICONS.pin}<span>标记到网页</span></button>
-        </div>`),
-    );
-    updateActionBar();
-    return state.digest;
-  }
 
-  async function markToPage() {
-    if (state.streaming) return;
-    if (!state.anchor) {
-      toast('这段文本来自输入框或无法在页面中定位，暂不支持标记');
-      return;
+    function finalizeAssistant(el, res, record) {
+      if (res.status === 'done' && res.text && !record) renderInto(el, res.text, '');
+      appendError(el, res);
+      const isPageNote = state.task?.mode === 'page' && !state.turns.some((t) => t.role === 'assistant');
+      if (res.text) {
+        el.dataset.raw = isPageNote ? buildPageNote(res.text) : res.text;
+        if (record) state.turns.push({ role: 'assistant', content: res.text });
+      }
+      const actions = h(`<div class="msg-actions"></div>`);
+      if (res.text && isPageNote) {
+        actions.append(
+          h(`<button data-action="copy" class="solid" title="复制完整的 Markdown 笔记">${ICONS.copy}<span>复制 Markdown</span></button>`),
+          h(`<button data-action="download" title="下载为 .md 文件">${ICONS.note}<span>下载 .md</span></button>`),
+        );
+      } else if (res.text) {
+        actions.append(h(`<button data-action="copy" title="复制">${ICONS.copy}<span>复制</span></button>`));
+      }
+      if (record) actions.append(h(`<button data-action="retry" title="重新生成">${ICONS.refresh}<span>重新生成</span></button>`));
+      if (actions.childElementCount) el.appendChild(actions);
     }
-    let digest = digestFresh() ? state.digest : '';
-    if (!digest) digest = await makeDigest();
-    if (!digest) return;
-    const existing = notes.list.find((n) => n.id === state.noteId);
-    const note = {
-      id: state.noteId || crypto.randomUUID(),
-      anchor: state.anchor,
-      task: state.task,
-      turns: [...state.turns],
-      digest,
-      createdAt: existing?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-    };
-    await upsertNote(note);
-    state.noteId = note.id;
-    updateActionBar();
-    toast(existing ? '标记已更新' : '已标记到网页，点击高亮文字即可查看');
+
+    async function makeDigest() {
+      if (state.streaming || !hasAnswer()) return '';
+      const el = createDigestCard();
+      const res = await streamRequest('digest', el);
+      return panel.isConnected ? finalizeDigest(el, res) : '';
+    }
+
+    function finalizeDigest(el, res) {
+      appendError(el, res);
+      if (res.status !== 'done' || !res.text) {
+        updateActionBar();
+        return '';
+      }
+      state.digest = res.text.trim();
+      state.digestTurns = state.turns.length;
+      el.dataset.raw = state.digest;
+      el.appendChild(
+        h(`<div class="digest-actions">
+            <button data-action="copy" class="solid">${ICONS.copy}<span>复制精简解释</span></button>
+            <button data-action="mark">${ICONS.pin}<span>标记到网页</span></button>
+          </div>`),
+      );
+      updateActionBar();
+      return state.digest;
+    }
+
+    async function markToPage() {
+      if (state.streaming) return;
+      if (!state.anchor) {
+        toast('这段文本来自输入框或无法在页面中定位，暂不支持标记');
+        return;
+      }
+      let digest = digestFresh() ? state.digest : '';
+      if (!digest) digest = await makeDigest();
+      if (!digest || !panel.isConnected) return;
+      const existing = notes.list.find((n) => n.id === state.noteId);
+      const note = {
+        id: state.noteId || crypto.randomUUID(),
+        anchor: state.anchor,
+        task: state.task,
+        turns: [...state.turns],
+        digest,
+        createdAt: existing?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      };
+      await upsertNote(note);
+      if (!panel.isConnected) return;
+      state.noteId = note.id;
+      updateActionBar();
+      toast(existing ? '标记已更新' : '已标记到网页，点击高亮文字即可查看');
+    }
   }
 
   // ---------- page notes (highlights) ----------
@@ -936,10 +1039,7 @@
   async function deleteNote(id) {
     notes.list = notes.list.filter((n) => n.id !== id);
     notes.ranges.delete(id);
-    if (state.noteId === id) {
-      state.noteId = null;
-      updateActionBar();
-    }
+    conversations[0]?.forgetNote(id);
     await persistNotes();
     if (card?.dataset.id === id) closeCard();
     paintHighlights();
@@ -1138,7 +1238,7 @@
   window.addEventListener('popstate', () => setTimeout(loadNotes, 300));
 
   chrome.storage.onChanged.addListener((changes) => {
-    if (changes[notes.key] && !state.streaming) {
+    if (changes[notes.key] && !conversations[0]?.streaming) {
       const next = changes[notes.key].newValue || [];
       if (JSON.stringify(next.map((n) => n.id)) !== JSON.stringify(notes.list.map((n) => n.id))) loadNotes();
     }
@@ -1175,11 +1275,12 @@
 
     /* toolbar */
     .toolbar {
-      position: fixed; display: none; align-items: center; gap: 1px; padding: 3px; white-space: nowrap;
+      position: fixed; z-index: 1; display: none; align-items: center; gap: 1px; padding: 3px; white-space: nowrap;
       background: var(--bg); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
       opacity: 0; transform: translateY(-3px); transition: opacity .12s ease, transform .12s ease;
     }
     .toolbar.show { opacity: 1; transform: none; }
+    .toolbar[data-answer] :is(.sep, button:not(.primary)) { display: none; }
     .toolbar button {
       all: unset; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; padding: 4px 9px;
       border-radius: 7px; font-size: 12.5px; color: var(--fg2); transition: background .12s, color .12s;
@@ -1191,7 +1292,7 @@
     .toolbar .sep { width: 1px; height: 14px; background: var(--border); margin: 0 3px; }
 
     .toast {
-      position: fixed; left: 50%; top: 20px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px;
+      position: fixed; z-index: 2; left: 50%; top: 20px; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px;
       background: var(--primary); color: var(--primary-fg); box-shadow: var(--shadow); font-size: 12.5px;
       animation: toastin .16s ease; transition: opacity .3s;
     }
@@ -1205,6 +1306,7 @@
       opacity: 0; transform: translateY(4px); transition: opacity .15s ease, transform .15s ease;
     }
     .panel.show { opacity: 1; transform: none; }
+    .panel:focus { outline: none; }
     .panel.dragging { transition: none; user-select: none; }
     .header {
       display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 14px; cursor: move; user-select: none;
@@ -1236,7 +1338,7 @@
     .msg.user { display: flex; justify-content: flex-end; }
     .msg.user .bubble { max-width: 85%; padding: 6px 11px; background: var(--subtle); border-radius: 10px; white-space: pre-wrap; }
 
-    .content { color: var(--fg); }
+    .content { color: var(--fg); user-select: text; }
     .content > :first-child { margin-top: 0; }
     .content > :last-child { margin-bottom: 0; }
     .content p { margin: 0 0 .7em; }
